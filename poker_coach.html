@@ -117,6 +117,16 @@ const TAGS={
 };
 const tags=Object.entries((S&&S.tags)||{}).sort((a,b)=>b[1]-a[1]).filter(t=>TAGS[t[0]]);
 
+/* ---------- pertes estimées en BB (call/fold face à une mise ou une ouverture) ---------- */
+const LOSS=(S&&S.loss&&S.loss.tot>0)?S.loss:null;
+function lossName(k){
+  if(TAGS[k])return TAGS[k];
+  if(k.indexOf("autre_")===0){const c=k.slice(6);return (CAT[c]?CAT[c][0]:"Autres décisions")+" : écarts plus petits ou non classés";}
+  return k;
+}
+const lossRows=LOSS?Object.entries(LOSS.tag).sort((a,b)=>b[1]-a[1]):[];
+const f1=x=>x.toFixed(1).replace(".",",");
+
 /* ---------- style de jeu ---------- */
 function style(){
   if(!S||S.hands<20)return null;
@@ -145,6 +155,14 @@ function render(){
   h+=weak.length?weak.slice(0,3).map(s=>skillCard(s,"weak")).join(""):`<div class="panel empty">Aucun point faible marqué pour l'instant : continue à jouer pour affiner le profil.</div>`;
   if(weak.length>3)h+=`<div class="note">+ ${weak.length-3} autre(s) point(s) faible(s) dans le détail plus bas.</div>`;
 
+  if(LOSS){
+    const per100=S.hands?LOSS.tot/S.hands*100:0,top=lossRows[0][1];
+    h+=`<h2>💸 Où tu perds le plus (estimation)</h2><div class="panel">
+      <div style="font-size:13px;line-height:1.5;margin-bottom:8px">Tes erreurs chiffrables te coûtent environ <b style="color:var(--red)">−${f1(LOSS.tot)} BB</b> au total, soit <b style="color:var(--red)">−${f1(per100)} BB / 100 mains</b>.</div>`+
+      lossRows.slice(0,6).map(([k,v])=>`<div class="leak" style="flex-direction:column;gap:4px"><div style="display:flex;justify-content:space-between;gap:10px"><span>${lossName(k)}</span><b>−${f1(v)} BB</b></div><div class="bar" style="margin:0"><i style="width:${Math.round(100*v/top)}%;background:var(--red)"></i></div><span style="color:var(--muted);font-size:11px">${Math.round(100*v/LOSS.tot)} % de tes pertes estimées</span></div>`).join("")+
+      `<div class="note" style="margin-top:8px">Seuls sont chiffrés les <b>call / fold face à une mise (postflop)</b> ou <b>face à une ouverture (préflop)</b> : EV du call = équité × (pot + mise) − mise, sans cotes implicites. Les mises, relances, checks, 3-bet et 4-bet ne sont pas chiffrés : le total est donc un <b>minimum</b>, avec une marge d'erreur (équité estimée par simulation).</div></div>`;
+  }
+
   h+=`<h2>🟢 Tes points forts</h2>`;
   h+=strong.length?strong.slice(0,4).map(s=>skillCard(s,"strong")).join(""):`<div class="panel empty">Pas encore de point fort net (≥ 80 % sur au moins ${MIN_N} réponses).</div>`;
 
@@ -162,7 +180,7 @@ function render(){
     skills.slice().sort((a,b)=>a.score-b.score).map(s=>`<tr><td>${s.name}<br><span style="color:var(--muted);font-size:11px">${s.src}</span></td><td class="r">${s.n<MIN_N?`<span style="color:var(--muted)">${s.n} rép. (peu)</span>`:pct(s.score)+` · ${s.n}`}</td></tr>`).join("")+`</table></div>`;
 
   if(S&&S.recent&&S.recent.length){
-    h+=`<h2>❌ Tes dernières erreurs en salle</h2><div class="panel">`+S.recent.slice(0,8).map(e=>`<div class="err"><b>Main #${e.h} · ${e.t}</b><br>${e.v}</div>`).join("")+`</div>`;
+    h+=`<h2>❌ Tes dernières erreurs en salle</h2><div class="panel">`+S.recent.slice(0,8).map(e=>`<div class="err"><b>Main #${e.h} · ${e.t}${e.l?` · <span style="color:var(--red)">−${f1(e.l)} BB</span>`:""}</b><br>${e.v}</div>`).join("")+`</div>`;
   }
 
   h+=`<button class="btn" id="cp">📋 Copier mon profil (pour un coaching détaillé avec Claude)</button>
@@ -176,6 +194,7 @@ function copyProfile(){
   L.push(`Salle : ${S?S.hands:0} mains, décisions ✅${S?S.good:0} ⚠️${S?S.ok:0} ❌${S?S.bad:0}`+(S&&S.hands?`, VPIP ${Math.round(100*S.vpip/S.hands)}%, PFR ${Math.round(100*S.pfr/S.hands)}%`:""));
   L.push("POINTS FAIBLES : "+(weak.map(s=>`${s.name} ${pct(s.score)} (${s.n})`).join(" ; ")||"aucun net"));
   L.push("POINTS FORTS : "+(strong.map(s=>`${s.name} ${pct(s.score)} (${s.n})`).join(" ; ")||"aucun net"));
+  if(LOSS)L.push(`PERTES ESTIMÉES (call/fold chiffrables) : −${f1(LOSS.tot)} BB, soit −${f1(S.hands?LOSS.tot/S.hands*100:0)} BB/100 mains. Par type : `+lossRows.slice(0,6).map(([k,v])=>`${lossName(k)} −${f1(v)} BB`).join(" | "));
   if(tags.length)L.push("ERREURS RÉCURRENTES : "+tags.map(([k,n])=>`${TAGS[k]} ×${n}`).join(" | "));
   const t=L.join("\n");
   const done=()=>{$("cp").textContent="✅ Profil copié — colle-le dans le chat";};
