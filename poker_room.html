@@ -303,6 +303,11 @@ function expandToken(tok){
 }
 function buildRange(str){const s=new Set();for(const t of str.split(/\s+/).filter(Boolean))for(const h of expandToken(t))s.add(h);return s;}
 const RFI={};for(const p in RFI_RAW)RFI[p]=buildRange(RFI_RAW[p]);
+/* part (en %) des 1326 combos couverts par une range, et EV (en BB) d'un call :
+   EV = réalisation × équité × (pot final) − montant payé.  Postflop on ignore les mises futures
+   (réalisation = 1) ; préflop on applique un facteur de réalisation (la position change tout). */
+function rangePct(set){let c=0;for(const h of set)c+=h.length===2?6:(h[2]==="s"?4:12);return c/1326;}
+function evCallBB(eq,pot,toCall,rz){return(rz*eq*(pot+toCall)-toCall)/20;}
 function canonical(cards){
   let[a,b]=cards;let v1=cv(a),v2=cv(b),s1=cs(a),s2=cs(b);
   if(v1<v2){[v1,v2,s1,s2]=[v2,v1,s2,s1];}
@@ -887,6 +892,15 @@ function analyseOne(d){
       else if(correct==="3"&&mine==="f"){res.level="bad";res.verdict=`${cano} est assez fort pour 3-bet face à ${d.raiserPos} : le jeter est trop passif.`;}
       else{res.level="ok";res.verdict=`${nm[correct]} était le choix de référence pour ${cano} face à ${d.raiserPos} ; ${nm[mine]} reste défendable.`;}
       res.verdict+=" (ranges de référence approximatives)";
+      if(res.level!=="good"&&(type==="call"||type==="fold")&&RFI_KEY[d.raiserPos]){
+        /* EV du call face à la range d'ouverture du relanceur (approx. Chen), réalisation d'équité selon la position */
+        const eq=equityVsRange(d.cards,[],1,rangePct(RFI[RFI_KEY[d.raiserPos]]),1800,false);
+        const rz=d.pos==="BB"?0.85:d.pos==="SB"?0.78:0.95;
+        const ev=evCallBB(eq,d.potBefore,d.toCall,rz);
+        const loss=type==="fold"?Math.max(0,ev):Math.max(0,-ev);
+        res.evLoss=loss;
+        res.lines.push(`💸 EV estimée du call : <b>${ev>=0?"+":"−"}${Math.abs(ev).toFixed(2).replace(".",",")} BB</b> (équité ${(100*eq).toFixed(0)}% vs range ${d.raiserPos}, réalisation ${Math.round(rz*100)}%) → ${loss>0.04?`perte estimée de cette décision : <b>−${loss.toFixed(2).replace(".",",")} BB</b>`:"écart négligeable (spot proche de l'équilibre)"}`);
+      }
     }else{
       res.verdict="Spot complexe (3-bet / 4-bet / multiway) : pas de verdict automatique. Copie l'historique pour une analyse détaillée.";
     }
@@ -931,6 +945,14 @@ function analyseOne(d){
       if(frac>1.25&&eqR<0.7){res.verdict+=" Surmise : trop grosse pour cette force de main.";if(res.level==="good")res.level="ok";}
     }
   }
+  /* perte en BB d'un mauvais call / fold face à une mise : EV(call) = éq × (pot + à payer) − à payer.
+     Ne compte pas les cotes implicites ni les mises futures -> estimation prudente. */
+  if(d.toCall>0&&res.level!=="good"&&(type==="fold"||type==="call")){
+    const ev=evCallBB(eqR,d.potBefore,d.toCall,1);
+    const loss=type==="fold"?Math.max(0,ev):Math.max(0,-ev);
+    res.evLoss=loss;
+    res.lines.push(`💸 EV estimée du call : <b>${ev>=0?"+":"−"}${Math.abs(ev).toFixed(2).replace(".",",")} BB</b> → ${loss>0.04?`perte estimée de cette décision : <b>−${loss.toFixed(2).replace(".",",")} BB</b>`:"écart négligeable (spot proche de l'équilibre)"}`);
+  }
   return res;
 }
 
@@ -938,7 +960,9 @@ function renderAnalysis(list,net){
   const pane=$("pana");
   const g=list.filter(x=>x.level==="good").length,o=list.filter(x=>x.level==="ok").length,b=list.filter(x=>x.level==="bad").length;
   let html=`<div class="sum"><b>Main #${handNo}</b> · résultat <b class="${net>=0?"pos":"neg"}">${net>=0?"+":"−"}${fmt(Math.abs(net))}</b><br>`+
-    `Tes décisions : ✅ ${g} · ⚠️ ${o} · ❌ ${b}<br><span style="color:var(--muted);font-size:11.5px">Juge la <i>décision</i>, pas le résultat : une bonne décision peut perdre (variance), une mauvaise peut gagner.</span></div>`;
+    `Tes décisions : ✅ ${g} · ⚠️ ${o} · ❌ ${b}<br>`+
+    (()=>{const t=list.reduce((a,x)=>a+(x.evLoss>0.04?x.evLoss:0),0);return t>0?`💸 Perte estimée sur la main : <b class="neg">−${t.toFixed(2).replace(".",",")} BB</b> (call/fold chiffrables)<br>`:"";})()+
+    `<span style="color:var(--muted);font-size:11.5px">Juge la <i>décision</i>, pas le résultat : une bonne décision peut perdre (variance), une mauvaise peut gagner.</span></div>`;
   if(!list.length)html+=`<div class="sum">Aucune décision à analyser (tu n'as pas eu à agir).</div>`;
   const ic={good:"✅",ok:"⚠️",bad:"❌",info:"ℹ️"};
   for(const x of list){
@@ -954,7 +978,7 @@ function renderAnalysis(list,net){
    STATS DE SESSION (localStorage)
    ============================================================ */
 const SKEY="pokerRoomStats_v1";
-const freshS=()=>({hands:0,net:0,vpip:0,pfr:0,good:0,ok:0,bad:0,cat:{},pos:{},tags:{},recent:[]});
+const freshS=()=>({hands:0,net:0,vpip:0,pfr:0,good:0,ok:0,bad:0,cat:{},pos:{},tags:{},recent:[],loss:{tot:0,n:0,cat:{},tag:{}}});
 let S=freshS();
 try{const r=localStorage.getItem(SKEY);if(r)S=Object.assign(S,JSON.parse(r));}catch(e){}
 function saveS(){try{localStorage.setItem(SKEY,JSON.stringify(S));}catch(e){}}
@@ -991,7 +1015,12 @@ function recordSession(list,net){
     if(cat)bump(S.cat,cat,x.level);
     if(x.meta.street===0&&cat)bump(S.pos,x.meta.pos,x.level);
     if(tag)S.tags[tag]=(S.tags[tag]||0)+1;
-    if(x.level==="bad"){S.recent.unshift({h:handNo,t:x.title,v:x.verdict.replace(/<[^>]+>/g,"")});S.recent=S.recent.slice(0,15);}
+    if(x.evLoss>0.04){
+      const L=S.loss;L.tot+=x.evLoss;L.n++;
+      const ck=cat||"autre",tk=tag||"autre_"+(cat||"x");
+      L.cat[ck]=(L.cat[ck]||0)+x.evLoss;L.tag[tk]=(L.tag[tk]||0)+x.evLoss;
+    }
+    if(x.level==="bad"){S.recent.unshift({h:handNo,t:x.title,v:x.verdict.replace(/<[^>]+>/g,""),l:x.evLoss>0.04?+x.evLoss.toFixed(2):0});S.recent=S.recent.slice(0,15);}
   }
   saveS();renderStats();
 }
@@ -1006,6 +1035,8 @@ function renderStats(){
     cell(h?Math.round(100*S.vpip/h)+"%":"—","VPIP (mains jouées)")+
     cell(h?Math.round(100*S.pfr/h)+"%":"—","PFR (relances préflop)")+
     cell(dec?Math.round(100*S.good/dec)+"%":"—","décisions ✅")+
+    cell(S.loss.tot>0?"−"+S.loss.tot.toFixed(1).replace(".",",")+" BB":"0 BB","💸 pertes estimées (erreurs)","neg")+
+    cell(h&&S.loss.tot>0?"−"+(S.loss.tot/h*100).toFixed(1).replace(".",",")+" BB":"—","fuites / 100 mains","neg")+
     `</div><div class="sum" style="margin-top:10px">✅ ${S.good} · ⚠️ ${S.ok} · ❌ ${S.bad}<br><span style="color:var(--muted);font-size:11.5px">Repères 5 joueurs : VPIP ~25-32 %, PFR ~20-26 %. Trop de VPIP avec peu de PFR = tu paies trop de mains.</span></div>`+
     `<button class="cpbtn" id="btnResetS">Réinitialiser les stats</button>`;
   $("btnResetS").onclick=()=>{if(confirm("Réinitialiser les stats de session ?")){S=freshS();saveS();renderStats();}};
