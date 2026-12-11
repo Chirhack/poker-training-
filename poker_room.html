@@ -223,14 +223,13 @@ button{font-family:inherit;}
 </div>
 <div id="toast"></div>
 
+<script src="ranges_data.js"></script>
 <script>
 "use strict";
 /* ============================================================
    ÉVALUATEUR + RANGES (repris de poker_trainer.html, validés)
    ============================================================ */
 const RANK_ORDER="23456789TJQKA";
-const RANK_TO_VAL={}; for(let i=0;i<RANK_ORDER.length;i++) RANK_TO_VAL[RANK_ORDER[i]]=i+2;
-const VAL_TO_RANK={}; for(const r in RANK_TO_VAL) VAL_TO_RANK[RANK_TO_VAL[r]]=r;
 const SUITS="shdc";
 const SUIT_SYM={s:"♠",h:"♥",d:"♦",c:"♣"};
 function fullDeck(){const d=[];for(let v=2;v<=14;v++)for(let si=0;si<4;si++)d.push(v*10+si);return d;}
@@ -277,32 +276,9 @@ function equity(hero,numVillains,board,villainHands,iters){
   const w=100*wins/iters,t=100*ties/iters;return[w,t,100-w-t];
 }
 
-const RFI_RAW={
-  UTG:"22+ A2s+ KTs+ QTs+ J9s+ T9s 98s 87s 76s AJo+ KQo",
-  MP:"22+ A2s+ K9s+ Q9s+ J9s+ T8s+ 98s 87s 76s 65s ATo+ KJo+ QJo",
-  CO:"22+ A2s+ K7s+ Q8s+ J8s+ T8s+ 97s+ 86s+ 76s 65s 54s A9o+ KTo+ QTo+ JTo",
-  BTN:"22+ A2s+ K2s+ Q4s+ J6s+ T6s+ 96s+ 85s+ 74s+ 64s+ 53s+ 43s A2o+ K8o+ Q9o+ J9o+ T8o+ 98o 87o",
-  SB:"22+ A2s+ K2s+ Q4s+ J6s+ T6s+ 96s+ 85s+ 75s+ 64s+ 54s A2o+ K7o+ Q9o+ J9o+ T9o 98o"
-};
-function expandToken(tok){
-  const out=new Set();
-  if(tok.includes("-")){
-    const[lo,hi]=tok.split("-");
-    if(lo.length===2&&hi.length===2&&lo[0]===lo[1]&&hi[0]===hi[1]){
-      let a=RANK_TO_VAL[lo[0]],b=RANK_TO_VAL[hi[0]];if(a>b)[a,b]=[b,a];
-      for(let v=a;v<=b;v++)out.add(VAL_TO_RANK[v]+VAL_TO_RANK[v]);
-      return out;
-    }
-  }
-  const plus=tok.endsWith("+");const base=plus?tok.slice(0,-1):tok;
-  if(base.length===2){const v=RANK_TO_VAL[base[0]];
-    if(plus){for(let vv=v;vv<=14;vv++)out.add(VAL_TO_RANK[vv]+VAL_TO_RANK[vv]);}else out.add(base[0]+base[0]);
-  }else{const r1=base[0],r2=base[1],su=base[2];const v1=RANK_TO_VAL[r1],v2=RANK_TO_VAL[r2];
-    if(plus){for(let vv=v2;vv<v1;vv++)out.add(r1+VAL_TO_RANK[vv]+su);}else out.add(r1+r2+su);}
-  return out;
-}
-function buildRange(str){const s=new Set();for(const t of str.split(/\s+/).filter(Boolean))for(const h of expandToken(t))s.add(h);return s;}
-const RFI={};for(const p in RFI_RAW)RFI[p]=buildRange(RFI_RAW[p]);
+/* Ranges : source unique = ranges_data.js (même données que la page Ranges). */
+const buildRange=R;
+const RFI={};for(const p in OPEN)RFI[p]=buildRange(OPEN[p]);
 /* part (en %) des 1326 combos couverts par une range, et EV (en BB) d'un call :
    EV = réalisation × équité × (pot final) − montant payé.  Postflop on ignore les mises futures
    (réalisation = 1) ; préflop on applique un facteur de réalisation (la position change tout). */
@@ -315,12 +291,13 @@ function canonical(cards){
   if(v1===v2)return r1+r2;
   return r1+r2+(s1===s2?"s":"o");
 }
-const VSO_SCENARIOS=[
-  {raiser:"UTG",threeBet:"QQ+ AKs AKo",call:"22-JJ AQs AJs ATs KQs KJs QJs JTs T9s AQo"},
-  {raiser:"CO",threeBet:"TT+ AQs+ AKo A5s A4s",call:"22-99 AJs ATs KJs KQs QJs JTs T9s 98s AQo KQo"},
-  {raiser:"BTN",threeBet:"99+ AQs+ AKo A5s A4s A3s K9s Q9s J9s T8s 76s",call:"22-88 A2s+ K2s+ Q8s+ J8s+ T8s+ 97s+ 86s+ 75s+ 65s 54s A8o+ KTo+ QTo+ JTo"},
-];
-const VSO=VSO_SCENARIOS.map(s=>({...s,tb:buildRange(s.threeBet),cl:buildRange(s.call)}));
+/* Face à une ouverture : même table que la page Ranges, choisie selon le relanceur ET ta position. */
+const VSO_CACHE={};
+function vsoFor(raiserPos,heroPos){
+  const key=raiserPos+">"+(heroPos==="CO"?"MID":heroPos);
+  if(!VSO[key])return null;
+  return VSO_CACHE[key]||(VSO_CACHE[key]={tb:buildRange(VSO[key].b),cl:buildRange(VSO[key].c)});
+}
 const STRONG=buildRange("QQ+ AKs AKo"), MED=buildRange("77-JJ AQs AJs KQs AQo");
 
 /* score de main préflop (formule de Chen) -> sert à modéliser une "range" adverse */
@@ -656,8 +633,9 @@ document.addEventListener("keydown",e=>{
 /* ============================================================
    IA DES ADVERSAIRES
    ============================================================ */
-const RFI_KEY={UTG:"MP",CO:"CO",BTN:"BTN",SB:"SB"};
-const scenarioFor=rp=>rp==="UTG"?VSO[0]:rp==="CO"?VSO[1]:VSO[2];
+const RFI_KEY={UTG:"UTG",CO:"CO",BTN:"BTN",SB:"SB"};
+/* repli si la page Ranges n'a pas de scénario (ex. SB qui subit une relance de la BB après un limp) */
+const FALLBACK_SC={tb:buildRange("QQ+ AKs AKo"),cl:buildRange("77-JJ AQs AJs KQs AQo")};
 const CALL={type:"call"}, FOLD={type:"fold"};
 function allIn(p){return{type:"raise",to:p.bet+p.stack};}
 function raiseTo(p,to){return to>=0.5*(p.bet+p.stack)?allIn(p):{type:"raise",to:r10(to)};}
@@ -679,8 +657,7 @@ function botPre(p){
   }
   if(rc===1){
     const rs=pre.lastRaiser,rp=posOf(rs);
-    let sc=scenarioFor(rp);
-    if(pos==="BB"&&rp!=="BTN")sc=rp==="UTG"?VSO[1]:VSO[2];   // la BB défend plus large (bon prix + clôt l'action)
+    const sc=vsoFor(rp,pos)||FALLBACK_SC;
     if(sc.tb.has(cano)&&noise<0.9)return raiseTo(p,currentBet*(inPos(p.seat,rs)?3:3.8));
     if(sc.cl.has(cano)||sc.tb.has(cano))return CALL;
     return FOLD;
@@ -883,7 +860,8 @@ function analyseOne(d){
         else{res.level="good";res.verdict=`Fold correct : ${cano} est hors de la range d'ouverture en ${d.pos}.`;}
       }
     }else if(rc===1&&d.pre.lastRaiser!==0){
-      const sc=scenarioFor(d.raiserPos);
+      const sc=vsoFor(d.raiserPos,d.pos);
+      if(!sc){res.verdict="Spot hors des ranges de référence (relance venant d'une place inhabituelle après un limp) : pas de verdict automatique.";return res;}
       const correct=sc.tb.has(cano)?"3":sc.cl.has(cano)?"c":"f";
       const mine=type==="raise"?"3":type==="call"?"c":"f";
       const nm={3:"3-bet",c:"call",f:"fold"};
